@@ -28,6 +28,18 @@
       "reauth_successful": "Reauthentication was successful."
     }
   },
+  "services": {
+    "import_history": {
+      "name": "Import consumption history",
+      "description": "Imports the 24 months of heating/warm-water history reported by Kalo into Home Assistant's long-term statistics (idempotent).",
+      "fields": {
+        "config_entry": {
+          "name": "Kalo config entry",
+          "description": "The Kalo entry to import for. Defaults to the only configured entry."
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "heat": {

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.selector import ConfigEntrySelector
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
@@ -19,9 +24,22 @@ from homeassistant.helpers.update_coordinator import (
 
 from .api import KaloApiClient, KaloApiError, KaloAuthError
 from .const import DATA_UPDATE_INTERVAL, DOMAIN, KEEPALIVE_INTERVAL
-from .parse import build_sensor_data
+from .parse import build_sensor_data, build_statistics_rows
+
+# Official statistics-import API (lets an integration push historical
+# long-term statistics through the recorder's own queue — no DB access).
+# Not available in older HA versions; the import feature then disables itself.
+try:
+    from homeassistant.components.recorder.models import StatisticMeanType
+    from homeassistant.components.recorder.statistics import async_import_statistics
+except ImportError:
+    StatisticMeanType = None
+    async_import_statistics = None
 
 _LOGGER = logging.getLogger(__name__)
+
+SERVICE_IMPORT_HISTORY = "import_history"
+_UNIQUE_SUFFIXES = {"heat": "HEAT", "warm_water": "WARM_WATER"}
 
 type KaloConfigEntry = ConfigEntry[KaloRuntimeData]
 
@@ -99,11 +117,140 @@ async def async_setup_entry(hass: HomeAssistant, entry: KaloConfigEntry) -> bool
     await coordinator.async_config_entry_first_refresh()
 
     await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
+
+    _register_import_service(hass)
+    # Idempotent: re-imports/updates the same months on every setup.
+    hass.async_create_background_task(
+        _auto_import_history(hass, entry),
+        f"{DOMAIN}_import_history_{entry.entry_id}",
+    )
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: KaloConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, ["sensor"])
+
+
+# ------------------------------------------------------- history statistics import
+
+
+def _register_import_service(hass: HomeAssistant) -> None:
+    if hass.data.get(f"{DOMAIN}_service_registered"):
+        return
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_IMPORT_HISTORY,
+        _handle_import_history_service,
+        schema=vol.Schema({vol.Optional("config_entry"): ConfigEntrySelector()}),
+    )
+    hass.data[f"{DOMAIN}_service_registered"] = True
+
+
+async def _handle_import_history_service(call: ServiceCall) -> None:
+    hass = call.hass
+    entries = hass.config_entries.async_entries(DOMAIN)
+    entry_id = call.data.get("config_entry")
+    if entry_id:
+        entry = next((e for e in entries if e.entry_id == entry_id), None)
+        if entry is None:
+            _LOGGER.error("Kalo entry %s not found", entry_id)
+            return
+    elif len(entries) == 1:
+        entry = entries[0]
+    else:
+        _LOGGER.error(
+            "Multiple Kalo entries configured — specify config_entry for the "
+            "%s service",
+            SERVICE_IMPORT_HISTORY,
+        )
+        return
+    await import_history_for_entry(hass, entry)
+
+
+async def _auto_import_history(hass: HomeAssistant, entry: KaloConfigEntry) -> None:
+    """Import once the sensor entities registered (runs on every setup)."""
+    for _ in range(30):  # wait up to ~60 s for entity registration
+        if _registered_entity_ids(er.async_get(hass), entry):
+            break
+        await asyncio.sleep(2)
+    else:
+        _LOGGER.warning(
+            "Kalo entities did not register in time; run the '%s' service "
+            "manually if history is missing",
+            SERVICE_IMPORT_HISTORY,
+        )
+        return
+    await import_history_for_entry(hass, entry)
+
+
+def _registered_entity_ids(
+    reg: er.EntityRegistry, entry: KaloConfigEntry
+) -> dict[str, str]:
+    """Map consumption type -> entity_id via the sensors' unique IDs."""
+    wanted = {
+        f"{entry.entry_id}-{suffix}": ctype
+        for suffix, ctype in _UNIQUE_SUFFIXES.items()
+    }
+    found: dict[str, str] = {}
+    for ent in reg.entities.values():
+        if ent.unique_id in wanted:
+            found[wanted[ent.unique_id]] = ent.entity_id
+    return found
+
+
+async def import_history_for_entry(
+    hass: HomeAssistant, entry: KaloConfigEntry
+) -> None:
+    """Push the 24-month history into HA's long-term statistics.
+
+    Uses the official recorder import API; rows merge into the entity's own
+    statistics stream and are de-duplicated per month, so this is safe to
+    run on every HA start.
+    """
+    if async_import_statistics is None:
+        _LOGGER.warning(
+            "This Home Assistant version has no statistics import API — "
+            "history backfill unavailable"
+        )
+        return
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        _LOGGER.warning("Kalo entry %s is not set up", entry.entry_id)
+        return
+    history = (runtime.coordinator.data or {}).get("history") or {}
+    entity_ids = _registered_entity_ids(er.async_get(hass), entry)
+    if not entity_ids:
+        _LOGGER.warning(
+            "No Kalo sensor entities registered for entry %s", entry.entry_id
+        )
+        return
+    for ctype, entity_id in entity_ids.items():
+        rows = build_statistics_rows(history.get(ctype) or [])
+        if not rows:
+            _LOGGER.warning("No history data for %s — skipping", entity_id)
+            continue
+        metadata = {
+            "statistic_id": entity_id,
+            # "recorder" source + entity_id statistic_id merges the imported
+            # months into the entity's own long-term statistics stream.
+            "source": "recorder",
+            "unit_of_measurement": "kWh",
+            "unit_class": "energy",
+            "has_mean": True,
+            "has_sum": True,
+            "mean_type": (
+                StatisticMeanType.ARITHMETIC if StatisticMeanType is not None else 1
+            ),
+            "name": None,
+        }
+        try:
+            async_import_statistics(hass, metadata, rows)
+        except Exception:  # noqa: BLE001 - validation errors surface here
+            _LOGGER.exception("Statistics import failed for %s", entity_id)
+            continue
+        _LOGGER.info(
+            "Imported %d months of %s history into %s", len(rows), ctype, entity_id
+        )
 
 
 def device_info_for(entry: KaloConfigEntry) -> DeviceInfo:

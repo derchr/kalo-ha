@@ -44,6 +44,23 @@ Pro Konto ein Gerät („Kalo <Ort>") mit zwei Sensoren:
 
 **Limitierungen:** rollierendes 24-Monats-Fenster (ältere Monate verschwinden aus der API); laufender Monat wird von der API nicht geliefert (nur abgeschlossene Monate); v1 nutzt die erste Occupancy (bei mehreren Einheiten erweiterbar).
 
+## 24 Monate Historie in HA (Statistics-Import)
+
+HAs eigene Historie beginnt erst ab dem Installationszeitpunkt — die Kalo-API kennt aber 24 Monate.
+Die Integration importiert die Vergangenheit **über die offizielle Home-Assistant-Statistics-API**
+(`recorder.statistics.async_import_statistics`, läuft durch die Recorder-Queue — **kein direkter DB-Zugriff**):
+
+- **Automatisch:** Nach jedem HA-Start, sobald die Sensoren registriert sind, werden die 24 Monate
+  in die Langzeitstatistik importiert (idempotent — Monatsweise `update_or_add`, darf beliebig oft laufen).
+- **Manuell:** Developer Tools → Actions → `Kalo: Verbrauchshistorie importieren` (Service `kalo.import_history`).
+
+**Effekt:** Der **History-Graph** zeigt die vollen 24 Monate — für Zeiträume jenseits des Detailed-Fensters
+des Recorders (Default 10 Tage) fällt HA automatisch auf die Langzeitstatistik zurück, und die wird
+**nie gepurget**. Auch Statistik-Graphen und Exporte enthalten die Vergangenheit.
+
+Anmerkung: Die Detailed-State-Historie (voll aufgelöst unter 10 Tagen) lässt sich nicht nachreichen —
+dafür bietet HA keine API (nur DB-Interne), und für Monatsdaten ist sie sowieso sinnlos.
+
 ## Entwicklung & Testen (ohne Home Assistant)
 
 ```bash

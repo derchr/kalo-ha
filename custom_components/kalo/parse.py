@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from .const import CONSUMPTION_TYPES
@@ -75,6 +76,36 @@ def parse_details(details: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "unit": block.get("unit"),
         }
     return result
+
+
+def build_statistics_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Recorder statistics rows (one per month) for async_import_statistics.
+
+    Each row: {"start": aware UTC datetime at the top of the month,
+    "mean"/"min"/"max"/"sum"/"state": value, "last_reset": None}.
+    """
+    rows: list[dict[str, Any]] = []
+    for entry in entries:
+        value = entry.get("value")
+        period = entry.get("period")
+        if value is None or not period:
+            continue
+        try:
+            start = datetime.strptime(period, "%Y-%m").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        rows.append(
+            {
+                "start": start,
+                "mean": value,
+                "min": value,
+                "max": value,
+                "sum": value,
+                "state": value,
+                "last_reset": None,
+            }
+        )
+    return rows
 
 
 def build_sensor_data(

@@ -28,6 +28,18 @@
       "reauth_successful": "Neuanmeldung erfolgreich."
     }
   },
+  "services": {
+    "import_history": {
+      "name": "Verbrauchshistorie importieren",
+      "description": "Importiert die 24 Monate Wärme-/Warmwasser-Historie von Kalo in die Home-Assistant-Langzeitstatistik (idempotent).",
+      "fields": {
+        "config_entry": {
+          "name": "Kalo-Konfigurationseintrag",
+          "description": "Der zu importierende Kalo-Eintrag. Standardmäßig der einzige konfigurierte Eintrag."
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "heat": {
