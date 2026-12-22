@@ -45,8 +45,14 @@
       "heat": {
         "name": "Wärmeverbrauch"
       },
+      "heat_total": {
+        "name": "Wärmeverbrauch gesamt"
+      },
       "warm_water": {
         "name": "Warmwasserverbrauch"
+      },
+      "warm_water_total": {
+        "name": "Warmwasserverbrauch gesamt"
       }
     }
   }

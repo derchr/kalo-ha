@@ -32,8 +32,14 @@ async def async_setup_entry(
 ) -> None:
     coordinator = entry.runtime_data.coordinator
     async_add_entities(
-        KaloConsumptionSensor(entry, coordinator, ctype)
-        for ctype in CONSUMPTION_TYPES
+        [
+            KaloConsumptionSensor(entry, coordinator, ctype)
+            for ctype in CONSUMPTION_TYPES
+        ]
+        + [
+            KaloTotalSensor(entry, coordinator, ctype)
+            for ctype in CONSUMPTION_TYPES
+        ]
     )
 
 
@@ -91,5 +97,54 @@ class KaloConsumptionSensor(SensorEntity):
             "percentage_from_previous": current.get("percentage_from_previous"),
             "percentage_from_reference": current.get("percentage_from_reference"),
             "history": self._history(),
+        }
+        return {k: v for k, v in attrs.items() if v is not None}
+
+
+class KaloTotalSensor(SensorEntity):
+    """Cumulative heating or warm water consumption (kWh).
+
+    State = sum of all months the API has ever reported for this entry
+    (seeded with the 24-month window at first setup, then increased by
+    each newly published month; corrections adjust it, months rolling out
+    of the API's window do not decrease it). `data_since` shows the first
+    counted month. state_class total_increasing -> usable in the energy
+    dashboard and compiled into long-term statistics by HA itself.
+    """
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_native_unit_of_measurement = "kWh"
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        entry: KaloConfigEntry,
+        coordinator,
+        consumption_type: str,
+    ) -> None:
+        self._entry = entry
+        self._coordinator = coordinator
+        self._type = consumption_type
+        meta = SENSOR_TYPES[consumption_type]
+        self._attr_translation_key = f"{meta['translation']}_total"
+        self._attr_unique_id = f"{entry.entry_id}-{meta['key']}-total"
+        self._attr_device_info = device_info_for(entry)
+
+    @property
+    def available(self) -> bool:
+        return self._coordinator.last_update_success
+
+    def _data(self) -> dict[str, Any]:
+        return self._coordinator.data or {}
+
+    @property
+    def native_value(self) -> float | None:
+        return (self._data().get("cumulative") or {}).get(self._type)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {
+            "data_since": (self._data().get("data_since") or {}).get(self._type),
         }
         return {k: v for k, v in attrs.items() if v is not None}

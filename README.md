@@ -33,16 +33,36 @@ Die Integration validiert beim Hinzufügen sofort Login + Datenabruf.
 
 ## Entitäten
 
-Pro Konto ein Gerät („Kalo <Ort>") mit zwei Sensoren:
+Pro Konto ein Gerät („Kalo <Ort>") mit vier Sensoren:
 
 | Sensor | State | Attribute |
 |---|---|---|
 | Wärmeverbrauch | kWh des letzten abgeschlossenen Monats | `period`, `estimated`, `reference_value`, `previous_year_period/value`, `percentage_from_previous/reference`, `history` (24 Monate) |
 | Warmwasserverbrauch | dito | dito |
+| Wärmeverbrauch gesamt | **kumulierter Gesamtverbrauch** (kWh) | `data_since` (erster gezählter Monat) |
+| Warmwasserverbrauch gesamt | dito, Warmwasser | `data_since` |
 
-`state_class: measurement` + `device_class: energy` → funktioniert mit HA-Langzeitstatistiken.
+Monatssensoren: `state_class: measurement` + `device_class: energy`.
+Gesamt-Sensoren: `state_class: total_increasing` + `device_class: energy`
+→ im Energy-Dashboard nutzbar; HA führt sie abinstallationseigen in der
+Langzeitstatistik fort.
 
-**Limitierungen:** rollierendes 24-Monats-Fenster (ältere Monate verschwinden aus der API); laufender Monat wird von der API nicht geliefert (nur abgeschlossene Monate); v1 nutzt die erste Occupancy (bei mehreren Einheiten erweiterbar).
+### Der Gesamt-Sensor
+
+Die API liefert ein **rollendes 24-Monats-Fenster** — ein einfaches Aufsummieren
+würde den „Gesamt"-Wert jeden Monat drücken (der älteste Monat fällt aus dem
+Fenster raus). Darum führt die Integration einen eigenen Zähler:
+
+- **Seed** bei der ersten Einrichtung: Summe des damaligen 24-Monats-Fensters
+  (Attribut `data_since` zeigt den ersten gezählten Monat, z. B. `2024-12`).
+- **Neue Monate** im Fenster → ihr Wert wird aufaddiert.
+- **Korrekturen** vergangener Monate (geschätzt → final) → Differenz wird nachjustiert.
+- **Monate, die aus dem Fenster rollen** → bleiben gezählt (der Zähler sinkt nie).
+
+Der Zähler liegt persistent im Config-Entry (`cumulative`, `history_months`,
+`history_since`) und übersteht Neustarts.
+
+**Limitierungen:** rollierendes 24-Monats-Fenster (ältere Monate verschwinden aus der API — der Gesamt-Zähler behält sie aber bei); laufender Monat wird von der API nicht geliefert (nur abgeschlossene Monate); v1 nutzt die erste Occupancy (bei mehreren Einheiten erweiterbar).
 
 ## 24 Monate Historie in HA (Statistics-Import)
 
@@ -50,9 +70,14 @@ HAs eigene Historie beginnt erst ab dem Installationszeitpunkt — die Kalo-API 
 Die Integration importiert die Vergangenheit **über die offizielle Home-Assistant-Statistics-API**
 (`recorder.statistics.async_import_statistics`, läuft durch die Recorder-Queue — **kein direkter DB-Zugriff**):
 
-- **Automatisch:** Nach jedem HA-Start, sobald die Sensoren registriert sind, werden die 24 Monate
-  in die Langzeitstatistik importiert (idempotent — Monatsweise `update_or_add`, darf beliebig oft laufen).
-- **Manuell:** Developer Tools → Actions → `Kalo: Verbrauchshistorie importieren` (Service `kalo.import_history`).
+- **Automatisch:** Nach der ersten Einrichtung werden die 24 Monate **einmalig**
+  in die Langzeitstatistik importiert (Flag `history_imported` im Config-Entry).
+  Monate, die danach erscheinen, führt HA selbst in der Statistik fort — der
+  Gesamt-Sensor springt bei jeder Monatsveröffentlichung, und genau daraus
+  compilat der Recorder eigene `sum`-Zeilen. Ein nochmaliger Import dieser Monate
+  würde sie doppelt zählen, deshalb: importieren nur die Vergangenheit zum Seed-Zeitpunkt.
+- **Manuell:** Developer Tools → Actions → `Kalo: Verbrauchshistorie importieren`
+  (Service `kalo.import_history`) — für den Fall, dass der Auto-Import nicht greift.
 
 **Effekt:** Der **History-Graph** zeigt die vollen 24 Monate — für Zeiträume jenseits des Detailed-Fensters
 des Recorders (Default 10 Tage) fällt HA automatisch auf die Langzeitstatistik zurück, und die wird

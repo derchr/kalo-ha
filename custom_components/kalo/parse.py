@@ -78,11 +78,14 @@ def parse_details(details: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return result
 
 
-def build_statistics_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_statistics_rows(
+    entries: list[dict[str, Any]], *, total: bool = False
+) -> list[dict[str, Any]]:
     """Recorder statistics rows (one per month) for async_import_statistics.
 
-    Each row: {"start": aware UTC datetime at the top of the month,
-    "mean"/"min"/"max"/"sum"/"state": value, "last_reset": None}.
+    Field sets mirror HA's own compilation (sensor/recorder.py
+    DEFAULT_STATISTICS): measurement -> mean/min/max, total_increasing -> sum
+    only. Rows need a tz-aware `start` exactly at the top of the hour.
     """
     rows: list[dict[str, Any]] = []
     for entry in entries:
@@ -94,18 +97,74 @@ def build_statistics_rows(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
             start = datetime.strptime(period, "%Y-%m").replace(tzinfo=timezone.utc)
         except ValueError:
             continue
-        rows.append(
-            {
-                "start": start,
-                "mean": value,
-                "min": value,
-                "max": value,
-                "sum": value,
-                "state": value,
-                "last_reset": None,
-            }
-        )
+        row: dict[str, Any] = {
+            "start": start,
+            "mean": None,
+            "min": None,
+            "max": None,
+            "sum": None,
+            "state": None,
+            "last_reset": None,
+        }
+        if total:
+            row["sum"] = value  # consumption increase during that month
+        else:
+            row["mean"] = row["min"] = row["max"] = value
+        rows.append(row)
     return rows
+
+
+def update_cumulative(
+    stored_cumulative: dict[str, float] | None,
+    stored_months: dict[str, dict[str, float]] | None,
+    history: dict[str, list[dict[str, Any]]],
+) -> tuple[dict[str, float], dict[str, dict[str, float]], bool]:
+    """Month-delta bookkeeping for the cumulative (total) sensors.
+
+    The API serves a ROLLING 24-month window, so summing the window would
+    make a "total" sensor drop every month (the oldest month rolls off).
+    Instead we track the cumulative sum across window changes:
+
+    - a month new to the window adds its value,
+    - a corrected month adds the difference,
+    - a month rolling OUT of the window is ignored (already counted).
+
+    Returns (cumulative, months, changed); `months` maps type -> {period: value}
+    for the current window. First run seeds with the full window sum.
+    """
+    months: dict[str, dict[str, float]] = {}
+    for ctype in CONSUMPTION_TYPES:
+        months[ctype] = {
+            e["period"]: e["value"]
+            for e in history.get(ctype) or []
+            if e.get("value") is not None and e.get("period")
+        }
+    if not stored_cumulative or not stored_months:
+        return (
+            {
+                ctype: round(sum(months[ctype].values()), 2)
+                for ctype in CONSUMPTION_TYPES
+            },
+            months,
+            True,
+        )
+    cumulative: dict[str, float] = {}
+    changed = False
+    for ctype in CONSUMPTION_TYPES:
+        old = stored_months.get(ctype) or {}
+        new = months[ctype]
+        delta = 0.0
+        for period, value in new.items():
+            if period not in old:
+                delta += value
+            elif old[period] != value:
+                delta += value - old[period]
+        cumulative[ctype] = round(
+            float(stored_cumulative.get(ctype, 0.0)) + delta, 2
+        )
+        if delta != 0.0 or old != new:
+            changed = True
+    return cumulative, months, changed
 
 
 def build_sensor_data(

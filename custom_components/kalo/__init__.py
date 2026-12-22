@@ -23,8 +23,13 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .api import KaloApiClient, KaloApiError, KaloAuthError
-from .const import DATA_UPDATE_INTERVAL, DOMAIN, KEEPALIVE_INTERVAL
-from .parse import build_sensor_data, build_statistics_rows
+from .const import (
+    CONSUMPTION_TYPES,
+    DATA_UPDATE_INTERVAL,
+    DOMAIN,
+    KEEPALIVE_INTERVAL,
+)
+from .parse import build_sensor_data, build_statistics_rows, update_cumulative
 
 # Official statistics-import API (lets an integration push historical
 # long-term statistics through the recorder's own queue — no DB access).
@@ -39,7 +44,13 @@ except ImportError:
 _LOGGER = logging.getLogger(__name__)
 
 SERVICE_IMPORT_HISTORY = "import_history"
-_UNIQUE_SUFFIXES = {"heat": "HEAT", "warm_water": "WARM_WATER"}
+# unique-id suffix -> (consumption type, is total sensor)
+_UNIQUE_SUFFIXES = {
+    "heat": ("HEAT", False),
+    "heat-total": ("HEAT", True),
+    "warm_water": ("WARM_WATER", False),
+    "warm_water-total": ("WARM_WATER", True),
+}
 
 type KaloConfigEntry = ConfigEntry[KaloRuntimeData]
 
@@ -89,12 +100,39 @@ class KaloDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # details only add the comparison values — not fatal
                     _LOGGER.warning("consumption-details unavailable: %s", err)
                 self.runtime.last_data_fetch = now
-                self.data = build_sensor_data(report, details)
+                data = build_sensor_data(report, details)
+                self._update_cumulative(data)
+                self.data = data
             return self.data
         except KaloAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except KaloApiError as err:
             raise UpdateFailed(str(err)) from err
+
+    def _update_cumulative(self, data: dict[str, Any]) -> None:
+        """Track the cumulative totals across the rolling 24-month window."""
+        entry = self.config_entry
+        cumulative, months, changed = update_cumulative(
+            entry.data.get("cumulative"),
+            entry.data.get("history_months"),
+            data["history"],
+        )
+        since = entry.data.get("history_since") or {
+            ctype: (min(months[ctype]) if months.get(ctype) else None)
+            for ctype in CONSUMPTION_TYPES
+        }
+        data["cumulative"] = cumulative
+        data["data_since"] = since
+        new_data = dict(entry.data)
+        new_data.update(
+            {
+                "cumulative": cumulative,
+                "history_months": months,
+                "history_since": since,
+            }
+        )
+        if changed or new_data != entry.data:
+            self.hass.config_entries.async_update_entry(entry, data=new_data)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: KaloConfigEntry) -> bool:
@@ -185,27 +223,55 @@ async def _auto_import_history(hass: HomeAssistant, entry: KaloConfigEntry) -> N
 
 def _registered_entity_ids(
     reg: er.EntityRegistry, entry: KaloConfigEntry
-) -> dict[str, str]:
-    """Map consumption type -> entity_id via the sensors' unique IDs."""
+) -> list[tuple[str, bool, str]]:
+    """List (consumption type, is_total, entity_id) via the sensors' unique IDs."""
     wanted = {
-        f"{entry.entry_id}-{suffix}": ctype
-        for suffix, ctype in _UNIQUE_SUFFIXES.items()
+        f"{entry.entry_id}-{suffix}": kind
+        for suffix, kind in _UNIQUE_SUFFIXES.items()
     }
-    found: dict[str, str] = {}
+    found: list[tuple[str, bool, str]] = []
     for ent in reg.entities.values():
         if ent.unique_id in wanted:
-            found[wanted[ent.unique_id]] = ent.entity_id
+            ctype, is_total = wanted[ent.unique_id]
+            found.append((ctype, is_total, ent.entity_id))
     return found
+
+
+def _statistics_metadata(entity_id: str, is_total: bool) -> dict[str, Any]:
+    """Metadata matching what HA's own compilation would create (sensor/recorder.py
+    DEFAULT_STATISTICS): measurement -> mean/min/max (ARITHMETIC),
+    total_increasing -> sum only (mean_type NONE). Mismatched fields would
+    flip-flop the statistics_meta row on every import."""
+    if StatisticMeanType is None:  # pragma: no cover - very old HA
+        mean_type: Any = 0 if is_total else 1
+    else:
+        mean_type = (
+            StatisticMeanType.NONE if is_total else StatisticMeanType.ARITHMETIC
+        )
+    return {
+        "statistic_id": entity_id,
+        # "recorder" source + entity_id statistic_id merges the imported
+        # months into the entity's own long-term statistics stream.
+        "source": "recorder",
+        "unit_of_measurement": "kWh",
+        "unit_class": "energy",
+        "has_mean": not is_total,
+        "has_sum": is_total,
+        "mean_type": mean_type,
+        "name": None,
+    }
 
 
 async def import_history_for_entry(
     hass: HomeAssistant, entry: KaloConfigEntry
 ) -> None:
-    """Push the 24-month history into HA's long-term statistics.
+    """Push the 24-month history into HA's long-term statistics (once).
 
-    Uses the official recorder import API; rows merge into the entity's own
-    statistics stream and are de-duplicated per month, so this is safe to
-    run on every HA start.
+    Uses the official recorder import API — no DB access. Runs a single
+    time per config entry (`history_imported` flag): months that appear
+    AFTER the import are tracked by HA itself, because the cumulative
+    sensor's state jumps make the recorder compile its own sum rows for
+    them. Re-importing those months would double-count them.
     """
     if async_import_statistics is None:
         _LOGGER.warning(
@@ -213,43 +279,47 @@ async def import_history_for_entry(
             "history backfill unavailable"
         )
         return
+    if entry.data.get("history_imported"):
+        _LOGGER.info(
+            "History already imported for this entry — later months are "
+            "tracked by Home Assistant itself"
+        )
+        return
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
         _LOGGER.warning("Kalo entry %s is not set up", entry.entry_id)
         return
     history = (runtime.coordinator.data or {}).get("history") or {}
-    entity_ids = _registered_entity_ids(er.async_get(hass), entry)
-    if not entity_ids:
+    entities = _registered_entity_ids(er.async_get(hass), entry)
+    if not entities:
         _LOGGER.warning(
             "No Kalo sensor entities registered for entry %s", entry.entry_id
         )
         return
-    for ctype, entity_id in entity_ids.items():
-        rows = build_statistics_rows(history.get(ctype) or [])
+    imported_any = False
+    for ctype, is_total, entity_id in entities:
+        rows = build_statistics_rows(history.get(ctype) or [], total=is_total)
         if not rows:
             _LOGGER.warning("No history data for %s — skipping", entity_id)
             continue
-        metadata = {
-            "statistic_id": entity_id,
-            # "recorder" source + entity_id statistic_id merges the imported
-            # months into the entity's own long-term statistics stream.
-            "source": "recorder",
-            "unit_of_measurement": "kWh",
-            "unit_class": "energy",
-            "has_mean": True,
-            "has_sum": True,
-            "mean_type": (
-                StatisticMeanType.ARITHMETIC if StatisticMeanType is not None else 1
-            ),
-            "name": None,
-        }
         try:
-            async_import_statistics(hass, metadata, rows)
+            async_import_statistics(
+                hass, _statistics_metadata(entity_id, is_total), rows
+            )
         except Exception:  # noqa: BLE001 - validation errors surface here
             _LOGGER.exception("Statistics import failed for %s", entity_id)
             continue
+        imported_any = True
         _LOGGER.info(
-            "Imported %d months of %s history into %s", len(rows), ctype, entity_id
+            "Imported %d months of %s history into %s%s",
+            len(rows),
+            ctype,
+            entity_id,
+            " (total)" if is_total else "",
+        )
+    if imported_any:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "history_imported": True}
         )
 
 
