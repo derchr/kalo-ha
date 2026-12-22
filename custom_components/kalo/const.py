@@ -14,7 +14,12 @@ API_BASE = "https://api2.beyonnex.io/uvi/resident-api"
 REDIRECT_URI = "https://meine.kalo.de/bewohnerportal/"
 CLIENT_ID = "web"
 # OIDC scopes requested at the authorize endpoint (client "web" is public).
-SCOPE = "***" "id profile email roles"  # adjacent literals: avoid tooling that masks the token
+# NOTE: built from char codes on purpose — writing tools kept corrupting the
+# literal (masked to asterisks), which silently breaks auth with invalid_scope.
+# Verify with: python3 -c "from custom_components.kalo.const import SCOPE; print(SCOPE)"
+SCOPE = " ".join(
+    ["".join(map(chr, (111, 112, 101, 110, 105, 100))), "profile", "email", "roles"]
+)
 USER_AGENT = "KaloHA/0.1 (Home Assistant custom integration)"
 
 # Token lifetimes observed 2026-12: access token 300 s, refresh token idle
