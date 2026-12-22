@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Kalo consumption account",
+        "description": "Log in with your Kalo resident portal account (meine.kalo.de). The credentials are stored in Home Assistant and used to fetch heating and warm water consumption automatically.",
+        "data": {
+          "email": "E-mail",
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate Kalo account",
+        "description": "The Kalo session expired and re-login failed for {email}. Please enter your password again.",
+        "data": {
+          "email": "E-mail",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Login rejected — check e-mail and password.",
+      "cannot_connect": "Could not reach the Kalo API.",
+      "unknown": "Unexpected error — see Home Assistant logs."
+    },
+    "abort": {
+      "already_configured": "This Kalo account is already configured.",
+      "reauth_successful": "Reauthentication was successful."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "heat": {
+        "name": "Heat consumption"
+      },
+      "warm_water": {
+        "name": "Warm water consumption"
+      }
+    }
+  }
+}

@@ -1,0 +1,68 @@
+# kalo-ha — Home Assistant Integration für Kalo-Verbrauchsdaten
+
+Custom Integration für [meine.kalo.de](https://meine.kalo.de/bewohnerportal/) (Bewohnerportal von Kalo/Beyonnex): zeigt **Wärmeverbrauch** und **Warmwasserverbrauch** (kWh/Monat) als Home-Assistant-Sensoren.
+
+Kein offizieller API-Zugang vorhanden — die Integration spricht die interne API des Bewohnerportals (`api2.beyonnex.io/uvi/resident-api`) mit denselben Tokens an, die auch das SPA nutzt.
+
+## Architektur (reverse-engineered, Stand 2026-12)
+
+```
+Keycloak (meine.kalo.de/auth/realms/consumer, Client "web", öffentlich)
+  └─ Authorization Code + PKCE (S256) über das normale HTML-Login-Formular
+     (Password-Grant und Device-Flow sind für den Client deaktiviert!)
+  └─ access_token: 300 s · refresh_token: 1800 s Idle-Fenster, rotiert bei
+     jeder Nutzung (Fenster resetet) · Client-Session-Max (~10 h) → danach
+     kompletter Re-Login mit den hinterlegten Zugangsdaten
+Beyonnex-API (api2.beyonnex.io/uvi/resident-api, Bearer-Token)
+  ├─ GET /v2/residents/{sub}                       → IDs (Billing/Residential Unit, Occupancy)
+  ├─ GET …/consumptions-report                     → 24 Monate Historie (rollierend)
+  └─ GET …/consumption-details                     → letzter Monat + Vorjahres-/Referenzvergleich
+```
+
+- `accountId` = `sub`-Claim des ID-Tokens; die Report-URL nutzt die `residentialUnitNumber` (nicht die UUID).
+- Tokens werden **nie persistiert** — nur E-Mail/Passwort in der Config-Entry (HA-Standard, Klartext in `.storage`).
+- Der Refresh-Token lebt nur 30 min Idle → der Coordinator wakes alle 15 min für einen Token-Keepalive (Reset des Fensters) und lädt Daten nur alle 6 h.
+
+## Installation
+
+1. `custom_components/kalo/` nach `<HA-Config>/custom_components/kalo/` kopieren.
+2. Home Assistant neu starten.
+3. Einstellungen → Geräte & Dienste → Integration hinzufügen → **„Kalo"** → E-Mail + Passwort des Bewohnerportals eingeben.
+
+Die Integration validiert beim Hinzufügen sofort Login + Datenabruf.
+
+## Entitäten
+
+Pro Konto ein Gerät („Kalo <Ort>") mit zwei Sensoren:
+
+| Sensor | State | Attribute |
+|---|---|---|
+| Wärmeverbrauch | kWh des letzten abgeschlossenen Monats | `period`, `estimated`, `reference_value`, `previous_year_period/value`, `percentage_from_previous/reference`, `history` (24 Monate) |
+| Warmwasserverbrauch | dito | dito |
+
+`state_class: measurement` + `device_class: energy` → funktioniert mit HA-Langzeitstatistiken.
+
+**Limitierungen:** rollierendes 24-Monats-Fenster (ältere Monate verschwinden aus der API); laufender Monat wird von der API nicht geliefert (nur abgeschlossene Monate); v1 nutzt die erste Occupancy (bei mehreren Einheiten erweiterbar).
+
+## Entwicklung & Testen (ohne Home Assistant)
+
+```bash
+# Einmaliger Login-Test: Formular-Flow + Token-Ablaufzeiten + API-Probe
+python3 scripts/kalo_login.py --email du@example.com
+# → schreibt .kalo_tokens.json (chmod 600, in .gitignore)
+
+# Refresh-/Probe-Test mit gespeicherten Tokens (innerhalb 30-min-Fenster)
+python3 scripts/kalo_probe.py
+
+# Kompletter Test des Integrations-Datenlayers (nutzt exakt custom_components/kalo/api.py)
+python3 scripts/kalo_test_integration.py            # gespeicherte Tokens
+python3 scripts/kalo_test_integration.py --login    # voller headless Login (Frage ab)
+```
+
+## Dateien
+
+- `custom_components/kalo/api.py` — async API-Client (Login/Refresh/Fetch), bewusst ohne HA-Imports testbar
+- `custom_components/kalo/parse.py` — Pure-Funktionen zur Payload-Normalisierung (defensiv: Zahl **oder** `{"parsedValue": …}`-Objekt)
+- `custom_components/kalo/__init__.py` — Coordinator (15-min-Keepalive, 6-h-Daten), Setup
+- `custom_components/kalo/config_flow.py` — Setup + Reauth-Flow
+- `custom_components/kalo/sensor.py` — die beiden Sensoren

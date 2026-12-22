@@ -1,0 +1,6 @@
+# auth test outputs (contain live tokens!)
+.kalo_tokens.json
+consumptions_fetched.json
+
+__pycache__/
+*.pyc

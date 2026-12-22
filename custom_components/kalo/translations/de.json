@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Kalo Verbraucherkonto",
+        "description": "Melde dich mit deinem Kalo-Bewohnerportal-Konto an (meine.kalo.de). Die Zugangsdaten werden in Home Assistant gespeichert und automatisch zum Abruf von Wärme- und Warmwasserverbrauch genutzt.",
+        "data": {
+          "email": "E-Mail",
+          "password": "Passwort"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Kalo-Konto neu anmelden",
+        "description": "Die Kalo-Sitzung ist abgelaufen und die automatische Anmeldung für {email} ist fehlgeschlagen. Bitte Passwort erneut eingeben.",
+        "data": {
+          "email": "E-Mail",
+          "password": "Passwort"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Anmeldung abgelehnt — E-Mail und Passwort prüfen.",
+      "cannot_connect": "Kalo-API nicht erreichbar.",
+      "unknown": "Unerwarteter Fehler — siehe Home-Assistant-Logs."
+    },
+    "abort": {
+      "already_configured": "Dieses Kalo-Konto ist bereits eingerichtet.",
+      "reauth_successful": "Neuanmeldung erfolgreich."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "heat": {
+        "name": "Wärmeverbrauch"
+      },
+      "warm_water": {
+        "name": "Warmwasserverbrauch"
+      }
+    }
+  }
+}

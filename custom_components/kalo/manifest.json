@@ -1,0 +1,12 @@
+{
+  "domain": "kalo",
+  "name": "Kalo",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": [],
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "single_config_entry": false,
+  "version": "0.1.0"
+}
