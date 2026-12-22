@@ -112,6 +112,7 @@ class KaloDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _update_cumulative(self, data: dict[str, Any]) -> None:
         """Track the cumulative totals across the rolling 24-month window."""
         entry = self.config_entry
+        seeding = not entry.data.get("cumulative")
         cumulative, months, changed = update_cumulative(
             entry.data.get("cumulative"),
             entry.data.get("history_months"),
@@ -131,6 +132,15 @@ class KaloDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "history_since": since,
             }
         )
+        if seeding:
+            # Snapshot of the seed window: the exact months the one-time
+            # statistics import covers. A forced re-import later replays this
+            # snapshot instead of the (rolled) current window, so repaired
+            # rows keep the right cumulative state and post-install months
+            # (which HA compiles itself) are never double-counted.
+            new_data["history_seed_months"] = {
+                ctype: dict(months[ctype]) for ctype in CONSUMPTION_TYPES
+            }
         if changed or new_data != entry.data:
             self.hass.config_entries.async_update_entry(entry, data=new_data)
 
@@ -179,7 +189,12 @@ def _register_import_service(hass: HomeAssistant) -> None:
         DOMAIN,
         SERVICE_IMPORT_HISTORY,
         _handle_import_history_service,
-        schema=vol.Schema({vol.Optional("config_entry"): ConfigEntrySelector()}),
+        schema=vol.Schema(
+            {
+                vol.Optional("config_entry"): ConfigEntrySelector(),
+                vol.Optional("force", default=False): vol.Boolean(),
+            }
+        ),
     )
     hass.data[f"{DOMAIN}_service_registered"] = True
 
@@ -202,7 +217,7 @@ async def _handle_import_history_service(call: ServiceCall) -> None:
             SERVICE_IMPORT_HISTORY,
         )
         return
-    await import_history_for_entry(hass, entry)
+    await import_history_for_entry(hass, entry, force=call.data.get("force", False))
 
 
 async def _auto_import_history(hass: HomeAssistant, entry: KaloConfigEntry) -> None:
@@ -263,7 +278,7 @@ def _statistics_metadata(entity_id: str, is_total: bool) -> dict[str, Any]:
 
 
 async def import_history_for_entry(
-    hass: HomeAssistant, entry: KaloConfigEntry
+    hass: HomeAssistant, entry: KaloConfigEntry, *, force: bool = False
 ) -> None:
     """Push the 24-month history into HA's long-term statistics (once).
 
@@ -272,6 +287,11 @@ async def import_history_for_entry(
     AFTER the import are tracked by HA itself, because the cumulative
     sensor's state jumps make the recorder compile its own sum rows for
     them. Re-importing those months would double-count them.
+
+    `force` re-imports despite the flag (repair path). With a seed
+    snapshot it replays exactly the originally imported months; without
+    one it falls back to the current window (only safe while no post-
+    install month has been published yet).
     """
     if async_import_statistics is None:
         _LOGGER.warning(
@@ -279,7 +299,8 @@ async def import_history_for_entry(
             "history backfill unavailable"
         )
         return
-    if entry.data.get("history_imported"):
+    already_imported = bool(entry.data.get("history_imported"))
+    if already_imported and not force:
         _LOGGER.info(
             "History already imported for this entry — later months are "
             "tracked by Home Assistant itself"
@@ -290,6 +311,21 @@ async def import_history_for_entry(
         _LOGGER.warning("Kalo entry %s is not set up", entry.entry_id)
         return
     history = (runtime.coordinator.data or {}).get("history") or {}
+    seed_snapshot = entry.data.get("history_seed_months")
+    if force and seed_snapshot:
+        history = {
+            ctype: [
+                {"period": period, "value": value}
+                for period, value in sorted(snapshot.items())
+            ]
+            for ctype, snapshot in seed_snapshot.items()
+        }
+    elif force and already_imported:
+        _LOGGER.warning(
+            "Force re-import without a seed snapshot — using the current "
+            "window; months published after installation may already be "
+            "compiled by Home Assistant and could end up double-counted"
+        )
     entities = _registered_entity_ids(er.async_get(hass), entry)
     if not entities:
         _LOGGER.warning(

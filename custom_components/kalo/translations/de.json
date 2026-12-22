@@ -36,6 +36,10 @@
         "config_entry": {
           "name": "Kalo-Konfigurationseintrag",
           "description": "Der zu importierende Kalo-Eintrag. Standardmäßig der einzige konfigurierte Eintrag."
+        },
+        "force": {
+          "name": "Import erzwingen",
+          "description": "Trotz bereits erfolgtem Import erneut importieren (repariert fehlende oder fehlerhafte Zeilen)."
         }
       }
     }

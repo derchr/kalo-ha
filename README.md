@@ -78,6 +78,8 @@ Die Integration importiert die Vergangenheit **über die offizielle Home-Assista
   würde sie doppelt zählen, deshalb: importieren nur die Vergangenheit zum Seed-Zeitpunkt.
 - **Manuell:** Developer Tools → Actions → `Kalo: Verbrauchshistorie importieren`
   (Service `kalo.import_history`) — für den Fall, dass der Auto-Import nicht greift.
+  Mit `force: true` erneut ausführbar (repariert Zeilen; nutzt dabei den
+  Seed-Snapshot `history_seed_months`, exakt die ursprünglich importierten Monate).
 
 **Effekt:** Der **History-Graph** zeigt die vollen 24 Monate — für Zeiträume jenseits des Detailed-Fensters
 des Recorders (Default 10 Tage) fällt HA automatisch auf die Langzeitstatistik zurück, und die wird

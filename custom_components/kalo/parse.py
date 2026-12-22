@@ -111,6 +111,16 @@ def build_statistics_rows(
         else:
             row["mean"] = row["min"] = row["max"] = value
         rows.append(row)
+    rows.sort(key=lambda r: r["start"])
+    if total:
+        # HA's own compiler stores per period: sum = increase during the
+        # period, state = cumulative value at the period END (sensor/recorder.py:
+        # stat["sum"]/_sum, stat["state"]/new_state). The history panel plots
+        # `state` for total_increasing — rows without it render empty.
+        running = 0.0
+        for row in rows:
+            running = round(running + row["sum"], 2)
+            row["state"] = running
     return rows
 
 

@@ -36,6 +36,10 @@
         "config_entry": {
           "name": "Kalo config entry",
           "description": "The Kalo entry to import for. Defaults to the only configured entry."
+        },
+        "force": {
+          "name": "Force re-import",
+          "description": "Import again even though the history was already imported (repairs missing or malformed rows)."
         }
       }
     }
