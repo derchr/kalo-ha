@@ -46,8 +46,14 @@
   },
   "entity": {
     "sensor": {
+      "heat": {
+        "name": "Heat consumption"
+      },
       "heat_total": {
         "name": "Heat consumption (total)"
+      },
+      "warm_water": {
+        "name": "Warm water consumption"
       },
       "warm_water_total": {
         "name": "Warm water consumption (total)"

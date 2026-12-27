@@ -1,6 +1,6 @@
 # kalo-ha — Home Assistant Integration für Kalo-Verbrauchsdaten
 
-Custom Integration für [meine.kalo.de](https://meine.kalo.de/bewohnerportal/) (Bewohnerportal von Kalo/Beyonnex): zeigt den **kumulierten Gesamtverbrauch** für Wärme und Warmwasser als Sensoren; die **Monatswerte** (kWh/Monat) laufen als Langzeit-External-Statistics.
+Custom Integration für [meine.kalo.de](https://meine.kalo.de/bewohnerportal/) (Bewohnerportal von Kalo/Beyonnex): zeigt **Wärmeverbrauch** und **Warmwasserverbrauch** (kWh/Monat) als Home-Assistant-Sensoren.
 
 Kein offizieller API-Zugang vorhanden — die Integration spricht die interne API des Bewohnerportals (`api2.beyonnex.io/uvi/resident-api`) mit denselben Tokens an, die auch das SPA nutzt.
 
@@ -33,27 +33,19 @@ Die Integration validiert beim Hinzufügen sofort Login + Datenabruf.
 
 ## Entitäten
 
-Pro Konto ein Gerät („Kalo <Ort>") mit zwei Sensoren:
+Pro Konto ein Gerät („Kalo <Ort>") mit vier Sensoren:
 
 | Sensor | State | Attribute |
 |---|---|---|
+| Wärmeverbrauch | kWh des letzten abgeschlossenen Monats | `period`, `estimated`, `reference_value`, `previous_year_period/value`, `percentage_from_previous/reference`, `history` (24 Monate) |
+| Warmwasserverbrauch | dito | dito |
 | Wärmeverbrauch gesamt | **kumulierter Gesamtverbrauch** (kWh) | `data_since` (erster gezählter Monat) |
 | Warmwasserverbrauch gesamt | dito, Warmwasser | `data_since` |
 
+Monatssensoren: `state_class: measurement` + `device_class: energy`.
 Gesamt-Sensoren: `state_class: total_increasing` + `device_class: energy`
 → im Energy-Dashboard nutzbar; HA führt sie abinstallationseigen in der
 Langzeitstatistik fort.
-
-### Monatswerte als External-Statistics
-
-Die Monatswerte führen keine eigenen Sensoren mehr, sondern werden nach
-jedem erfolgreichen Datenabruf als **Langzeit-External-Statistics**
-geschrieben (`kalo:heizung_monat` / `kalo:warmwasser_monat`, abfragbar
-über Developer Tools → Actions → `recorder.get_statistics`): alle Monate
-des API-Fensters, jeweils unter dem Monat, zu dem der Verbrauch gehört
-(nicht unter dem Abrufdatum). Idempotent — Korrekturen vergangener Monate
-aktualisieren die bestehende Zeile. Einheit folgt den API-Daten
-(kWh/energy bzw. m³/volume).
 
 ### Der Gesamt-Sensor
 
@@ -76,9 +68,7 @@ Der Zähler liegt persistent im Config-Entry (`cumulative`, `history_months`,
 
 HAs eigene Historie beginnt erst ab dem Installationszeitpunkt — die Kalo-API kennt aber 24 Monate.
 Die Integration importiert die Vergangenheit **über die offizielle Home-Assistant-Statistics-API**
-(`recorder.statistics.async_import_statistics`, läuft durch die Recorder-Queue — **kein direkter DB-Zugriff**).
-Seit die Monatswerte als External-Statistics laufen (siehe oben), gilt der
-Import nur noch für die `sum`-Zeilen der beiden Gesamt-Sensoren:
+(`recorder.statistics.async_import_statistics`, läuft durch die Recorder-Queue — **kein direkter DB-Zugriff**):
 
 - **Automatisch:** Nach der ersten Einrichtung werden die 24 Monate **einmalig**
   in die Langzeitstatistik importiert (Flag `history_imported` im Config-Entry).
@@ -119,5 +109,4 @@ python3 scripts/kalo_test_integration.py --login    # voller headless Login (Fra
 - `custom_components/kalo/parse.py` — Pure-Funktionen zur Payload-Normalisierung (defensiv: Zahl **oder** `{"parsedValue": …}`-Objekt)
 - `custom_components/kalo/__init__.py` — Coordinator (15-min-Keepalive, 6-h-Daten), Setup
 - `custom_components/kalo/config_flow.py` — Setup + Reauth-Flow
-- `custom_components/kalo/sensor.py` — die Gesamt-Sensoren (kumulierter Verbrauch)
-- `custom_components/kalo/kalo_statistics.py` — Monatswerte als External-Statistics (`async_publish_months`)
+- `custom_components/kalo/sensor.py` — die beiden Sensoren
