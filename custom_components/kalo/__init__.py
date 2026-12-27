@@ -50,11 +50,11 @@ except ImportError:
 _LOGGER = logging.getLogger(__name__)
 
 SERVICE_IMPORT_HISTORY = "import_history"
-# unique-id suffix -> (consumption type, is total sensor)
+# unique-id suffix -> (consumption type, is total sensor). Only the total
+# sensors remain — the monthly entities were removed in favour of the
+# external monthly statistics (see kalo_statistics.py).
 _UNIQUE_SUFFIXES = {
-    "heat": ("HEAT", False),
     "heat-total": ("HEAT", True),
-    "warm_water": ("WARM_WATER", False),
     "warm_water-total": ("WARM_WATER", True),
 }
 # Consumption type -> (external statistic key, statistic name) for the
