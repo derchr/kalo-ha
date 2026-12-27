@@ -3,7 +3,7 @@
   "name": "Kalo",
   "codeowners": [],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": ["recorder"],
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "requirements": [],

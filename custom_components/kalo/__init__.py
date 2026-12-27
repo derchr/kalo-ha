@@ -29,7 +29,13 @@ from .const import (
     DOMAIN,
     KEEPALIVE_INTERVAL,
 )
-from .parse import build_sensor_data, build_statistics_rows, update_cumulative
+from .kalo_statistics import async_publish_months
+from .parse import (
+    build_publish_months,
+    build_sensor_data,
+    build_statistics_rows,
+    update_cumulative,
+)
 
 # Official statistics-import API (lets an integration push historical
 # long-term statistics through the recorder's own queue — no DB access).
@@ -51,6 +57,12 @@ _UNIQUE_SUFFIXES = {
     "warm_water": ("WARM_WATER", False),
     "warm_water-total": ("WARM_WATER", True),
 }
+# Consumption type -> (external statistic key, statistic name) for the
+# monthly long-term statistics published after every data fetch.
+_MONTHLY_STATISTICS = (
+    ("HEAT", "heizung_monat", "Heizung pro Monat"),
+    ("WARM_WATER", "warmwasser_monat", "Warmwasser pro Monat"),
+)
 
 type KaloConfigEntry = ConfigEntry[KaloRuntimeData]
 
@@ -103,6 +115,7 @@ class KaloDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data = build_sensor_data(report, details)
                 self._update_cumulative(data)
                 self.data = data
+                self._publish_monthly_statistics(report)
             return self.data
         except KaloAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
@@ -143,6 +156,27 @@ class KaloDataCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
         if changed or new_data != entry.data:
             self.hass.config_entries.async_update_entry(entry, data=new_data)
+
+    def _publish_monthly_statistics(self, report: dict[str, Any]) -> None:
+        """Publish every month of the report as external long-term statistics.
+
+        Every month the API returns is published (past ones included), each
+        under the month it belongs to. Idempotent — the recorder upserts
+        per month — so re-fetches update corrected values instead of
+        duplicating rows. Failures are logged inside async_publish_months
+        and never break the data fetch.
+        """
+        published = build_publish_months(report)
+        for ctype, key, name in _MONTHLY_STATISTICS:
+            info = published.get(ctype) or {}
+            async_publish_months(
+                self.hass,
+                key,
+                name,
+                info.get("months") or [],
+                unit=info.get("unit"),
+                unit_class=info.get("unit_class"),
+            )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: KaloConfigEntry) -> bool:

@@ -124,6 +124,66 @@ def build_statistics_rows(
     return rows
 
 
+# API unit string -> (HA unit, unit_class). Unknown or absent units yield
+# (None, None) — the recorder accepts unitless statistics.
+_UNIT_MAP: dict[str, tuple[str | None, str | None]] = {
+    "KWH": ("kWh", "energy"),
+    "M3": ("m³", "volume"),
+    "M³": ("m³", "volume"),
+    "CBM": ("m³", "volume"),
+}
+
+
+def build_publish_months(
+    report: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """Monthly values + unit per consumption type for statistics publishing.
+
+    Returns {ctype: {"months": [(year, month, value), ...],
+    "unit": str | None, "unit_class": str | None}}.
+
+    The year/month come from the report's period keys — the month the
+    consumption belongs to, not the fetch date. Months are ascending;
+    entries without a usable value are skipped (0.0 is a real value and
+    is kept). The unit is taken from the newest month that carries one
+    and mapped to an HA unit/unit_class pair.
+    """
+    collected: dict[str, list[tuple[int, int, float, str | None]]] = {
+        t: [] for t in CONSUMPTION_TYPES
+    }
+    for period, entries in ((report or {}).get("consumptions") or {}).items():
+        if not isinstance(entries, list):
+            continue
+        try:
+            year_s, month_s = period.split("-")
+            year, month = int(year_s), int(month_s)
+        except ValueError:
+            continue
+        if not 1 <= month <= 12:
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            ctype = entry.get("consumptionType")
+            if ctype not in collected:
+                continue
+            value = extract_value(entry)
+            if value is None:
+                continue
+            collected[ctype].append((year, month, value, entry.get("unit")))
+    result: dict[str, dict[str, Any]] = {}
+    for ctype in CONSUMPTION_TYPES:
+        rows = sorted(collected[ctype], key=lambda item: (item[0], item[1]))
+        unit_token = next((tok for (_, _, _, tok) in reversed(rows) if tok), None)
+        unit, unit_class = _UNIT_MAP.get((unit_token or "").upper(), (None, None))
+        result[ctype] = {
+            "months": [(y, m, v) for (y, m, v, _) in rows],
+            "unit": unit,
+            "unit_class": unit_class,
+        }
+    return result
+
+
 def update_cumulative(
     stored_cumulative: dict[str, float] | None,
     stored_months: dict[str, dict[str, float]] | None,
